@@ -1,0 +1,55 @@
+# Unsigned build published as a GitHub release, for this fork.
+#
+# release.yml builds the signed installer, but signing needs SignPath secrets
+# this fork does not have. This builds the same three executables, zips them
+# and attaches the zip to a release named after the tag.
+#
+# Trigger: push a tag starting with "build-", e.g. build-2.0-mapping.1.
+
+name: Publish build
+
+on:
+  push:
+    tags: ['build-*']
+
+permissions:
+  contents: write   # create the release
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          foreach ($exe in 'SteamlessController.exe', 'SteamlessDeviceCycle.exe', 'ViGEmBusProbe.exe') {
+            Copy-Item "build\release\Release\$exe" pkg\
+          }
+          Compress-Archive -Path pkg\* -DestinationPath "SteamlessController-${{ github.ref_name }}.zip"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          Unsigned build of ${{ github.sha }}.
+
+          Unzip and run SteamlessController.exe. It lives in the system tray (by the clock), not in a window.
+          Close any other running copy of SteamlessController first: only one can run at a time.
+          Requires the ViGEmBus driver: https://github.com/nefarius/ViGEmBus/releases/latest
+          Windows SmartScreen may warn because the build is not signed.
+          "@
+          gh release create '${{ github.ref_name }}' "SteamlessController-${{ github.ref_name }}.zip" `
+            --verify-tag `
+            --title 'SteamlessController ${{ github.ref_name }}' `
+            --notes $notes
