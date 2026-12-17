@@ -4,13 +4,24 @@
 # this fork does not have. This builds the same three executables, zips them
 # and attaches the zip to a release named after the tag.
 #
-# Trigger: push a tag starting with "build-", e.g. build-2.0-mapping.1.
+# Triggers:
+#   * Actions > Publish build > Run workflow, naming the tag (e.g.
+#     build-2.0-mapping.1); the tag is created on the commit being built
+#   * pushing a tag that starts with "build-"
+# If a release with that tag already exists (say, made by hand on the Releases
+# page), the zip is added to it instead.
 
 name: Publish build
 
 on:
   push:
     tags: ['build-*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (should start with build-)
+        required: true
+        default: build-2.0-mapping.1
 
 permissions:
   contents: write   # create the release
@@ -29,13 +40,19 @@ jobs:
           cmake --preset release
           cmake --build --preset release
 
+      - name: Pick release tag
+        run: |
+          $tag = '${{ inputs.tag }}'
+          if (-not $tag) { $tag = '${{ github.ref_name }}' }
+          "RELEASE_TAG=$tag" | Out-File $env:GITHUB_ENV -Append
+
       - name: Package
         run: |
           New-Item -ItemType Directory pkg | Out-Null
           foreach ($exe in 'SteamlessController.exe', 'SteamlessDeviceCycle.exe', 'ViGEmBusProbe.exe') {
             Copy-Item "build\release\Release\$exe" pkg\
           }
-          Compress-Archive -Path pkg\* -DestinationPath "SteamlessController-${{ github.ref_name }}.zip"
+          Compress-Archive -Path pkg\* -DestinationPath "SteamlessController-$env:RELEASE_TAG.zip"
 
       - name: Create release
         env:
@@ -49,7 +66,14 @@ jobs:
           Requires the ViGEmBus driver: https://github.com/nefarius/ViGEmBus/releases/latest
           Windows SmartScreen may warn because the build is not signed.
           "@
-          gh release create '${{ github.ref_name }}' "SteamlessController-${{ github.ref_name }}.zip" `
-            --verify-tag `
-            --title 'SteamlessController ${{ github.ref_name }}' `
-            --notes $notes
+          $zip = "SteamlessController-$env:RELEASE_TAG.zip"
+          gh release view $env:RELEASE_TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:RELEASE_TAG $zip --clobber
+          } else {
+            gh release create $env:RELEASE_TAG $zip `
+              --target '${{ github.sha }}' `
+              --title "SteamlessController $env:RELEASE_TAG" `
+              --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed' }
