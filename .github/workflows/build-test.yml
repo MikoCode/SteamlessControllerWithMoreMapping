@@ -1,0 +1,40 @@
+# Unsigned test build: builds the three executables on Windows and uploads
+# them as a zip artifact, so a branch can be tried before it is merged.
+# Nothing here is signed or released; release.yml does that.
+
+name: Test build
+
+on:
+  push:
+    branches: ['claude/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+
+      - name: Package
+        run: |
+          New-Item -ItemType Directory pkg | Out-Null
+          foreach ($exe in 'SteamlessController.exe', 'SteamlessDeviceCycle.exe', 'ViGEmBusProbe.exe') {
+            Copy-Item "build\release\Release\$exe" pkg\
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SteamlessController-test
+          path: pkg\
