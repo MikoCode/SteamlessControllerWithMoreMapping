@@ -1,4 +1,5 @@
 #include "VirtualController.h"
+#include "MainButtonInput.h"
 #include "StickConfig.h"
 #include "ViGEmBusInfo.h"
 #include "steam/SteamController.h"
@@ -73,40 +74,35 @@ static StickPos ReadStick(const uint8_t* xy, const StickSettings& settings) {
 }
 
 static XUSB_REPORT TranslateX360(const uint8_t* buf, size_t n,
-                                 const ControllerProfile& profile) {
+                                 const ControllerProfile& profile,
+                                 const PadDigital& resolved) {
     XUSB_REPORT r{};
     if (n < 18) return r;
 
-    const uint8_t b0 = buf[2];
-    const uint8_t b1 = buf[3];
-    const uint8_t b2 = buf[4];
-
-    if (b0 & SteamController::BTN_A) r.wButtons |= XUSB_GAMEPAD_A;
-    if (b0 & SteamController::BTN_B) r.wButtons |= XUSB_GAMEPAD_B;
-    if (b0 & SteamController::BTN_X) r.wButtons |= XUSB_GAMEPAD_X;
-    if (b0 & SteamController::BTN_Y) r.wButtons |= XUSB_GAMEPAD_Y;
-
-    if (b2 & SteamController::BTN_LB) r.wButtons |= XUSB_GAMEPAD_LEFT_SHOULDER;
-    if (b1 & SteamController::BTN_RB) r.wButtons |= XUSB_GAMEPAD_RIGHT_SHOULDER;
-
-    if (b0 & SteamController::BTN_MENU) r.wButtons |= XUSB_GAMEPAD_START;
-    if (b1 & SteamController::BTN_VIEW) r.wButtons |= XUSB_GAMEPAD_BACK;
-
-    if (b1 & SteamController::BTN_LS) r.wButtons |= XUSB_GAMEPAD_LEFT_THUMB;
-    if (b0 & SteamController::BTN_RS) r.wButtons |= XUSB_GAMEPAD_RIGHT_THUMB;
-
-    if (b2 & SteamController::BTN_STEAM) r.wButtons |= XUSB_GAMEPAD_GUIDE;
-
-    if (b1 & SteamController::BTN_DPAD_UP) r.wButtons |= XUSB_GAMEPAD_DPAD_UP;
-    if (b1 & SteamController::BTN_DPAD_DN) r.wButtons |= XUSB_GAMEPAD_DPAD_DOWN;
-    if (b1 & SteamController::BTN_DPAD_LT) r.wButtons |= XUSB_GAMEPAD_DPAD_LEFT;
-    if (b1 & SteamController::BTN_DPAD_RT) r.wButtons |= XUSB_GAMEPAD_DPAD_RIGHT;
-
+    // Analog first: a main button bound to a trigger pins it at its maximum,
+    // and that has to land on top of the analog value, not under it. A
+    // rebound trigger stops reaching the game as a trigger at all.
     int16_t ltRaw, rtRaw;
     memcpy(&ltRaw, buf + 6, 2);
     memcpy(&rtRaw, buf + 8, 2);
-    r.bLeftTrigger  = static_cast<uint8_t>(std::clamp<int>(ltRaw >> 7, 0, 255));
-    r.bRightTrigger = static_cast<uint8_t>(std::clamp<int>(rtRaw >> 7, 0, 255));
+    if (!profile.buttons.TriggerRemapped(MainButton::LT))
+        r.bLeftTrigger  = static_cast<uint8_t>(std::clamp<int>(ltRaw >> 7, 0, 255));
+    if (!profile.buttons.TriggerRemapped(MainButton::RT))
+        r.bRightTrigger = static_cast<uint8_t>(std::clamp<int>(rtRaw >> 7, 0, 255));
+
+    // Every one of the controller's own buttons goes through its binding. On
+    // its default that binding is the button itself, so an untouched profile
+    // produces exactly the report it always did; key and mouse bindings fall
+    // through here and are sent by ControllerManager instead.
+    for (size_t i = 0; i < kMainButtonCount; ++i) {
+        const auto b = static_cast<MainButton>(i);
+        if (b == MainButton::LT || b == MainButton::RT) {
+            // A trigger on its default is already in the report as analog.
+            if (!profile.buttons.TriggerRemapped(b)) continue;
+        }
+        if (MainButtonHeld(buf, n, b, resolved))
+            ApplyBackActionX360(profile.buttons[b], r);
+    }
 
     const StickPos ls = ReadStick(buf + 10, profile.leftStick);
     const StickPos rs = ReadStick(buf + 14, profile.rightStick);
@@ -356,35 +352,24 @@ void VirtualController::Update(const uint8_t* buf, size_t n,
             r.bThumbLX = r.bThumbLY = r.bThumbRX = r.bThumbRY = 0x80;
             SetDs4DPad(r.wButtons, DS4_BUTTON_DPAD_NONE);
         } else {
-            const uint8_t b0 = buf[2];
-            const uint8_t b1 = buf[3];
             const uint8_t b2 = buf[4];
             const uint8_t b3 = n > 5 ? buf[5] : 0;
 
-            if (b0 & SteamController::BTN_A) r.wButtons |= DS4_BUTTON_CROSS;
-            if (b0 & SteamController::BTN_B) r.wButtons |= DS4_BUTTON_CIRCLE;
-            if (b0 & SteamController::BTN_X) r.wButtons |= DS4_BUTTON_SQUARE;
-            if (b0 & SteamController::BTN_Y) r.wButtons |= DS4_BUTTON_TRIANGLE;
-            if (b2 & SteamController::BTN_LB) r.wButtons |= DS4_BUTTON_SHOULDER_LEFT;
-            if (b1 & SteamController::BTN_RB) r.wButtons |= DS4_BUTTON_SHOULDER_RIGHT;
-            if (b0 & SteamController::BTN_MENU) r.wButtons |= DS4_BUTTON_OPTIONS;
-            if (b1 & SteamController::BTN_VIEW) r.wButtons |= DS4_BUTTON_SHARE;
-            if (b1 & SteamController::BTN_LS) r.wButtons |= DS4_BUTTON_THUMB_LEFT;
-            if (b0 & SteamController::BTN_RS) r.wButtons |= DS4_BUTTON_THUMB_RIGHT;
-            if (b2 & SteamController::BTN_STEAM) r.bSpecial |= DS4_SPECIAL_BUTTON_PS;
+            // The d-pad is a hat on this report, so it is gathered as four
+            // flags and folded into one direction once everything that can
+            // press it has had its say.
+            bool dUp = false, dDn = false, dLt = false, dRt = false;
 
-            bool dUp = (b1 & SteamController::BTN_DPAD_UP) != 0;
-            bool dDn = (b1 & SteamController::BTN_DPAD_DN) != 0;
-            bool dLt = (b1 & SteamController::BTN_DPAD_LT) != 0;
-            bool dRt = (b1 & SteamController::BTN_DPAD_RT) != 0;
-
+            // Analog first, for the same reason as on the Xbox path: a button
+            // bound to a trigger pins it on top of whatever the pull says. A
+            // rebound trigger stops reaching the game as a trigger.
             int16_t ltRaw, rtRaw;
             memcpy(&ltRaw, buf + 6, 2);
             memcpy(&rtRaw, buf + 8, 2);
-            r.bTriggerL = static_cast<uint8_t>(std::clamp<int>(ltRaw >> 7, 0, 255));
-            r.bTriggerR = static_cast<uint8_t>(std::clamp<int>(rtRaw >> 7, 0, 255));
-            if (r.bTriggerL > 0) r.wButtons |= DS4_BUTTON_TRIGGER_LEFT;
-            if (r.bTriggerR > 0) r.wButtons |= DS4_BUTTON_TRIGGER_RIGHT;
+            if (!profile.buttons.TriggerRemapped(MainButton::LT))
+                r.bTriggerL = static_cast<uint8_t>(std::clamp<int>(ltRaw >> 7, 0, 255));
+            if (!profile.buttons.TriggerRemapped(MainButton::RT))
+                r.bTriggerR = static_cast<uint8_t>(std::clamp<int>(rtRaw >> 7, 0, 255));
 
             const StickPos ls = ReadStick(buf + 10, profile.leftStick);
             const StickPos rs = ReadStick(buf + 14, profile.rightStick);
@@ -420,6 +405,17 @@ void VirtualController::Update(const uint8_t* buf, size_t n,
                 default: break;
                 }
             };
+            // The controller's own buttons, each through its binding — on its
+            // default, the button itself. A trigger on its default is already
+            // in the report as analog and is skipped.
+            for (size_t i = 0; i < kMainButtonCount; ++i) {
+                const auto mb = static_cast<MainButton>(i);
+                if ((mb == MainButton::LT || mb == MainButton::RT)
+                        && !profile.buttons.TriggerRemapped(mb))
+                    continue;
+                if (MainButtonHeld(buf, n, mb, resolved))
+                    applyBack(profile.buttons[mb]);
+            }
             if (n > 4) {
                 if (buf[4] & SteamController::BTN_L4) applyBack(backCfg.l4);
                 if (buf[4] & SteamController::BTN_L5) applyBack(backCfg.l5);
@@ -451,6 +447,11 @@ void VirtualController::Update(const uint8_t* buf, size_t n,
             else if (dDn)        hat = DS4_BUTTON_DPAD_SOUTH;
             else if (dLt)        hat = DS4_BUTTON_DPAD_WEST;
             SetDs4DPad(r.wButtons, hat);
+
+            // The DS4 reports a pulled trigger as a button as well as an axis.
+            // Worked out last so a trigger pinned by a binding gets it too.
+            if (r.bTriggerL > 0) r.wButtons |= DS4_BUTTON_TRIGGER_LEFT;
+            if (r.bTriggerR > 0) r.wButtons |= DS4_BUTTON_TRIGGER_RIGHT;
 
             // Touchpad — right SC pad → DS4 contact 1, left SC pad → DS4 contact 2
             const bool rawRightTouching = (b2 & SteamController::BTN_TP_RT) != 0;
@@ -546,7 +547,7 @@ void VirtualController::Update(const uint8_t* buf, size_t n,
         if (!VIGEM_SUCCESS(exErr))
             printf("[ViGEm] ds4_update_ex failed: 0x%08X (bus driver may need update)\n", exErr);
     } else {
-        XUSB_REPORT report = TranslateX360(buf, n, profile);
+        XUSB_REPORT report = TranslateX360(buf, n, profile, resolved);
 
         if (n > 4) {
             if (buf[4] & SteamController::BTN_L4) ApplyBackActionX360(backCfg.l4, report);

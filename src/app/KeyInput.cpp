@@ -30,6 +30,7 @@ const JsCodeToVk kCodeMap[] = {
     {"Insert",      VK_INSERT},
     {"Escape",      VK_ESCAPE},
     {"PrintScreen", VK_SNAPSHOT},
+    {"Pause",       VK_PAUSE},
     {"ContextMenu", VK_APPS},
 
     // Navigation
@@ -71,6 +72,10 @@ const JsCodeToVk kCodeMap[] = {
     {"Comma",        VK_OEM_COMMA},
     {"Period",       VK_OEM_PERIOD},
     {"Slash",        VK_OEM_2},
+    // The extra key beside the left Shift on ISO (most European) keyboards —
+    // "<>|" on a Polish or German layout. A US board has no such key, which
+    // is why it was easy to miss.
+    {"IntlBackslash", VK_OEM_102},
 
     // Numpad
     {"Numpad0",VK_NUMPAD0},{"Numpad1",VK_NUMPAD1},{"Numpad2",VK_NUMPAD2},
@@ -226,6 +231,9 @@ std::wstring KeyDisplayName(uint16_t vk) {
     // would label every one of them just "Key".
     if (vk >= VK_F13 && vk <= VK_F24)
         return L"F" + std::to_wstring(13 + (vk - VK_F13));
+    // Pause shares its scan code with Num Lock (it is sent as E1 1D 45), so
+    // the layout would name it Num Lock.
+    if (vk == VK_PAUSE) return L"Pause";
 
     const ScanCode sc = ScanCodeFor(vk);
     if (sc.scan == 0) return L"Key";
@@ -242,6 +250,18 @@ std::wstring KeyDisplayName(uint16_t vk) {
 
 void SendKeyInput(uint16_t vk, bool down) {
     if (vk == 0) return;
+
+    // Pause has no scan code of its own to send — on the wire it is the E1
+    // prefix and Num Lock's 0x45, which SendInput cannot express — so it goes
+    // as a virtual key and Windows synthesises the rest.
+    if (vk == VK_PAUSE) {
+        INPUT input = {};
+        input.type       = INPUT_KEYBOARD;
+        input.ki.wVk     = VK_PAUSE;
+        input.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+        InputInjection::Send(input, "key");
+        return;
+    }
 
     ScanCode sc = ScanCodeFor(vk);
     if (sc.scan == 0) return;

@@ -5,6 +5,7 @@
 #include "VirtualController.h"
 #include "TrackpadInput.h"
 #include "KeyInput.h"
+#include "MainButtonInput.h"
 #include "TouchKeyboard.h"
 #include "steam/SteamController.h"
 #include <Windows.h>
@@ -96,8 +97,10 @@ struct ControllerManager::Slot {
     // this same path. 4-5 are the pad clicks, 6-7 the pad touches, and 8-15
     // the four directions of each pad in turn. 16-17 are the full presses of
     // the left and right triggers when they are dual-stage. 18 is the "..."
-    // button, appended so nothing above it moves.
-    static constexpr size_t kBindableCount = 19;
+    // button, appended so nothing above it moves. 19 onwards are the
+    // controller's own buttons, in MainButton order.
+    static constexpr size_t kEdgeBindableCount = 19;
+    static constexpr size_t kBindableCount = kEdgeBindableCount + kMainButtonCount;
     BackButtonBinding paddleHeld[kBindableCount];
 
     // What each pad's directions were last frame. Unlike every other edge
@@ -197,6 +200,12 @@ struct ControllerManager::Slot {
     TriggerFullPress rightTrigger;
     bool prevLeftTriggerFull  = false;
     bool prevRightTriggerFull = false;
+    // A rebound trigger's digital pull (MainButton::LT / RT), with its own
+    // hysteresis, and last frame's answer for the same reason as above.
+    MainTriggerPull leftPull;
+    MainTriggerPull rightPull;
+    bool prevLeftTriggerPulled  = false;
+    bool prevRightTriggerPulled = false;
     // Where each trigger is right now (raw 0..0x7FFF), published for the
     // settings window's live meter. Per slot and combined by TriggerLevels, so
     // a second controller sitting idle cannot overwrite the one being pulled.
@@ -863,6 +872,10 @@ void ControllerManager::ReleaseHeldPaddleInputs(Slot& slot) {
     slot.rightTrigger.Reset();
     slot.prevLeftTriggerFull  = false;
     slot.prevRightTriggerFull = false;
+    slot.leftPull.Reset();
+    slot.rightPull.Reset();
+    slot.prevLeftTriggerPulled  = false;
+    slot.prevRightTriggerPulled = false;
 }
 
 void ControllerManager::StartButtonCapture(std::function<void(const BackButtonBinding&)> callback) {
@@ -1640,7 +1653,7 @@ void ControllerManager::ReadLoop(Slot* slot) {
                 slot->stickRaw[i].store(stick[i], std::memory_order_relaxed);
         }
 
-        const PadDigital resolved{
+        PadDigital resolved{
             slot->leftPad.Directions(),
             slot->rightPad.Directions(),
             slot->leftPad.ClickInCentre(),
@@ -1660,6 +1673,12 @@ void ControllerManager::ReadLoop(Slot* slot) {
             slot->leftTrigger.Update(leftTriggerRaw,   m_profile.leftTrigger),
             slot->rightTrigger.Update(rightTriggerRaw, m_profile.rightTrigger),
         };
+        // A trigger rebound in the button list is a digital press instead of
+        // an axis; on its default this always answers false.
+        resolved.leftTriggerPulled  = slot->leftPull.Update(
+            leftTriggerRaw,  m_profile.buttons.TriggerRemapped(MainButton::LT));
+        resolved.rightTriggerPulled = slot->rightPull.Update(
+            rightTriggerRaw, m_profile.buttons.TriggerRemapped(MainButton::RT));
         if (slot->vc) slot->vc->Update(buf, n, m_profile, resolved);
 
         // The simulated click for a dual-stage trigger. Edge-triggered off the
@@ -1940,7 +1959,7 @@ void ControllerManager::ReadLoop(Slot* slot) {
             // are returned by value from the Effective* accessors, and a
             // reference member would be bound to a temporary.
             struct PaddleEdge { bool cur; bool prev; BackButtonBinding binding; };
-            const PaddleEdge edges[] = {
+            const PaddleEdge baseEdges[] = {
                 { n>4 && (buf[4]&SteamController::BTN_L4)!=0, (prevBuf[4]&SteamController::BTN_L4)!=0, m_profile.back.l4 },
                 { n>4 && (buf[4]&SteamController::BTN_L5)!=0, (prevBuf[4]&SteamController::BTN_L5)!=0, m_profile.back.l5 },
                 { n>2 && (buf[2]&SteamController::BTN_R4)!=0, (prevBuf[2]&SteamController::BTN_R4)!=0, m_profile.back.r4 },
@@ -1980,8 +1999,24 @@ void ControllerManager::ReadLoop(Slot* slot) {
                 // The "..." button, a plain bit in the report like the paddles.
                 { n>2 && (buf[2]&SteamController::BTN_QAM)!=0, (prevBuf[2]&SteamController::BTN_QAM)!=0, m_profile.back.qam },
             };
-            static_assert(std::size(edges) == Slot::kBindableCount,
+            static_assert(std::size(baseEdges) == Slot::kEdgeBindableCount,
                           "paddleHeld must have one entry per edge-dispatched binding");
+
+            // Then the controller's own buttons. Most of them are bound to
+            // themselves, which is a gamepad action — the virtual pad delivers
+            // those and SendPaddleInput ignores them, so only a button rebound
+            // to a key or a mouse button does anything here.
+            PaddleEdge edges[Slot::kBindableCount];
+            for (size_t i = 0; i < std::size(baseEdges); ++i) edges[i] = baseEdges[i];
+            for (size_t i = 0; i < kMainButtonCount; ++i) {
+                const auto mb = static_cast<MainButton>(i);
+                bool prev;
+                if (mb == MainButton::LT)      prev = slot->prevLeftTriggerPulled;
+                else if (mb == MainButton::RT) prev = slot->prevRightTriggerPulled;
+                else                           prev = MainButtonBit(prevBuf, sizeof(prevBuf), mb);
+                edges[Slot::kEdgeBindableCount + i] = {
+                    MainButtonHeld(buf, n, mb, resolved), prev, m_profile.buttons[mb] };
+            }
             for (size_t i = 0; i < std::size(edges); ++i) {
                 const auto& e = edges[i];
                 if (e.cur == e.prev) continue;
@@ -2045,6 +2080,8 @@ void ControllerManager::ReadLoop(Slot* slot) {
         slot->prevRightPressed = resolved.rightPressed;
         slot->prevLeftTriggerFull  = resolved.leftTriggerFull;
         slot->prevRightTriggerFull = resolved.rightTriggerFull;
+        slot->prevLeftTriggerPulled  = resolved.leftTriggerPulled;
+        slot->prevRightTriggerPulled = resolved.rightTriggerPulled;
 
         memcpy(prevBuf, buf, n);
         hasPrev = true;

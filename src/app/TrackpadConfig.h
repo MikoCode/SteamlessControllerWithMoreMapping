@@ -181,6 +181,11 @@ struct PadDigital {
     // dual-stage.
     bool leftTriggerFull  = false;
     bool rightTriggerFull = false;
+    // Each trigger counts as pulled for a rebound trigger (see MainButton in
+    // BackButtonConfig.h), with hysteresis applied. Only ever set while that
+    // trigger is rebound; a trigger on its default is plain analog.
+    bool leftTriggerPulled  = false;
+    bool rightTriggerPulled = false;
 };
 
 // Where a click landed on a pad, which is what keeps a directional pad's three
@@ -371,6 +376,9 @@ struct ControllerProfile {
     // as a controller unplug and replug.
     ControllerPlatform platform = ControllerPlatform::Xbox;
     BackButtonConfig back;
+    // The controller's own buttons. Each defaults to itself, which is what
+    // every profile written before they were rebindable did.
+    MainButtonConfig buttons;
     TrackpadSettings leftPad{
         .mode      = TrackpadMode::ScrollWheel,
         .scrollDir = ScrollDirection::Natural,
@@ -401,6 +409,7 @@ struct ControllerProfile {
             && back.l4 == o.back.l4 && back.l5 == o.back.l5
             && back.r4 == o.back.r4 && back.r5 == o.back.r5
             && back.qam == o.back.qam
+            && buttons == o.buttons
             && leftPad == o.leftPad && rightPad == o.rightPad
             && leftTrigger == o.leftTrigger && rightTrigger == o.rightTrigger
             && rumble == o.rumble

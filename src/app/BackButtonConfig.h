@@ -208,6 +208,124 @@ struct BackButtonBinding {
     }
 };
 
+// The controller's own buttons — everything a game already sees through the
+// virtual pad — made rebindable alongside the paddles. Each one carries an
+// ordinary binding, and the default is the button itself (A sends A, the
+// Steam button sends Guide), so a profile that never touches these behaves
+// exactly as every build before them did.
+//
+// The triggers are here too, as a digital "pulled" input: left on their
+// default they stay plain analog passthrough, and rebound they stop reaching
+// the game as a trigger and press their binding instead once pulled past
+// kMainTriggerPressPercent.
+//
+// Order is stable: it is the order the rows are dispatched in, and the index
+// the read loop records what each one is holding under.
+enum class MainButton : uint8_t {
+    A = 0, B, X, Y,
+    LB, RB,
+    LT, RT,
+    DPadUp, DPadDown, DPadLeft, DPadRight,
+    Menu, View,
+    L3, R3,
+    Steam,
+    COUNT
+};
+inline constexpr size_t kMainButtonCount = static_cast<size_t>(MainButton::COUNT);
+
+// Where a rebound trigger counts as pulled, and where it lets go again. The
+// gap keeps a finger resting near the line from chattering the binding.
+inline constexpr uint32_t kMainTriggerPressPercent   = 30;
+inline constexpr uint32_t kMainTriggerReleasePercent = 20;
+
+struct MainButtonInfo {
+    const char*      wireId;     // key on the settings page's wire, e.g. "btnA"
+    const wchar_t*   regName;    // registry value name, e.g. L"BtnA"
+    BackButtonAction identity;   // what the button sends by default
+};
+
+inline const MainButtonInfo& MainButtonInfoOf(MainButton b) {
+    static const MainButtonInfo info[kMainButtonCount] = {
+        { "btnA",     L"BtnA",     BackButtonAction::A },
+        { "btnB",     L"BtnB",     BackButtonAction::B },
+        { "btnX",     L"BtnX",     BackButtonAction::X },
+        { "btnY",     L"BtnY",     BackButtonAction::Y },
+        { "btnLB",    L"BtnLB",    BackButtonAction::LB },
+        { "btnRB",    L"BtnRB",    BackButtonAction::RB },
+        { "btnLT",    L"BtnLT",    BackButtonAction::LT },
+        { "btnRT",    L"BtnRT",    BackButtonAction::RT },
+        { "btnUp",    L"BtnUp",    BackButtonAction::DPadUp },
+        { "btnDown",  L"BtnDown",  BackButtonAction::DPadDown },
+        { "btnLeft",  L"BtnLeft",  BackButtonAction::DPadLeft },
+        { "btnRight", L"BtnRight", BackButtonAction::DPadRight },
+        { "btnMenu",  L"BtnMenu",  BackButtonAction::Menu },
+        { "btnView",  L"BtnView",  BackButtonAction::View },
+        { "btnL3",    L"BtnL3",    BackButtonAction::L3 },
+        { "btnR3",    L"BtnR3",    BackButtonAction::R3 },
+        { "btnSteam", L"BtnSteam", BackButtonAction::Guide },
+    };
+    const auto i = static_cast<size_t>(b);
+    return info[i < kMainButtonCount ? i : 0];
+}
+
+inline BackButtonBinding DefaultMainBinding(MainButton b) {
+    return BackButtonBinding::FromAction(MainButtonInfoOf(b).identity);
+}
+
+struct MainButtonConfig {
+    BackButtonBinding binding[kMainButtonCount] = {
+        DefaultMainBinding(MainButton::A),      DefaultMainBinding(MainButton::B),
+        DefaultMainBinding(MainButton::X),      DefaultMainBinding(MainButton::Y),
+        DefaultMainBinding(MainButton::LB),     DefaultMainBinding(MainButton::RB),
+        DefaultMainBinding(MainButton::LT),     DefaultMainBinding(MainButton::RT),
+        DefaultMainBinding(MainButton::DPadUp), DefaultMainBinding(MainButton::DPadDown),
+        DefaultMainBinding(MainButton::DPadLeft), DefaultMainBinding(MainButton::DPadRight),
+        DefaultMainBinding(MainButton::Menu),   DefaultMainBinding(MainButton::View),
+        DefaultMainBinding(MainButton::L3),     DefaultMainBinding(MainButton::R3),
+        DefaultMainBinding(MainButton::Steam),
+    };
+
+    const BackButtonBinding& operator[](MainButton b) const {
+        return binding[static_cast<size_t>(b)];
+    }
+    BackButtonBinding& operator[](MainButton b) {
+        return binding[static_cast<size_t>(b)];
+    }
+
+    // A trigger left on its default stays analog; anything else replaces it.
+    bool TriggerRemapped(MainButton t) const {
+        return (*this)[t] != DefaultMainBinding(t);
+    }
+
+    bool operator==(const MainButtonConfig& o) const {
+        for (size_t i = 0; i < kMainButtonCount; ++i)
+            if (binding[i] != o.binding[i]) return false;
+        return true;
+    }
+    bool operator!=(const MainButtonConfig& o) const { return !(*this == o); }
+};
+
+// Registry round trip, shared by the default profile (TrayApp) and the game
+// profiles (GameProfiles) so the value names cannot drift apart. A value that
+// is absent — every profile written before these existed — reads back as the
+// button itself.
+template <class ReadDw>
+inline MainButtonConfig ReadMainButtons(ReadDw&& readDw) {
+    MainButtonConfig c;
+    for (size_t i = 0; i < kMainButtonCount; ++i) {
+        const auto b = static_cast<MainButton>(i);
+        c.binding[i] = BackButtonBinding::Unpack(
+            readDw(MainButtonInfoOf(b).regName, DefaultMainBinding(b).Pack()));
+    }
+    return c;
+}
+
+template <class WriteDw>
+inline void WriteMainButtons(const MainButtonConfig& c, WriteDw&& writeDw) {
+    for (size_t i = 0; i < kMainButtonCount; ++i)
+        writeDw(MainButtonInfoOf(static_cast<MainButton>(i)).regName, c.binding[i].Pack());
+}
+
 struct BackButtonConfig {
     // Default: the upper paddles left-click the mouse (this used to be the
     // "Back Buttons as Mouse Click" tray toggle), the lower paddles are unbound.
