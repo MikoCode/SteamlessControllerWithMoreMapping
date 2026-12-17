@@ -514,7 +514,7 @@ R"HTML(
   </div>
     </section>
     <section class="pane" id="pane-buttons">
-      <div class="pane-head"><h2>Buttons</h2><p>The four grips and the Quick Access (&hellip;) button between the trackpads. Click <b>Rebind</b>, then press any gamepad button, any key, or your mouse's middle or thumb buttons. Pick <b>Off</b> to stop a button doing anything at all.</p></div>
+      <div class="pane-head"><h2>Buttons</h2><p>Every button on the controller: the four grips, the Quick Access (&hellip;) button, and below them the face buttons, bumpers, triggers, d-pad, stick clicks, Menu, View and Steam. Click <b>Rebind</b>, then press any gamepad button, any key on the keyboard (with Ctrl, Alt, Shift or Win if you like), or your mouse's middle or thumb buttons. Pick <b>Off</b> to stop a button doing anything at all.</p></div>
   <div class="group">
     <div class="group-label">LEFT GRIP</div>
     <div id="row-L4" class="row"></div>
@@ -1943,6 +1943,86 @@ triggerReset();
 // they are never on screen for the moment before it does.
 renderTriggerRows();
 )HTML"
+// The controller's own buttons, in a literal of their own for the same reason
+// as the triggers above. Like the triggers it runs ahead of the first render, so
+// its rows are in ROWS by the time anything draws them.
+R"HTML(
+// ---- Main buttons ----
+// Every button a game already sees can be rebound like a paddle: to another
+// gamepad button, any key (with modifiers), a mouse button, or Off. The default
+// is the button itself, so a profile that never touches these behaves exactly
+// as before. Ids match MainButtonInfoOf in BackButtonConfig.h.
+var MAIN_BUTTON_GROUPS=[
+  {label:'FACE BUTTONS', rows:[
+    {id:'btnA',badge:'A',posTag:'FACE',posLabel:'A (Cross)',def:'A'},
+    {id:'btnB',badge:'B',posTag:'FACE',posLabel:'B (Circle)',def:'B'},
+    {id:'btnX',badge:'X',posTag:'FACE',posLabel:'X (Square)',def:'X'},
+    {id:'btnY',badge:'Y',posTag:'FACE',posLabel:'Y (Triangle)',def:'Y'}]},
+  {label:'BUMPERS AND TRIGGERS', rows:[
+    {id:'btnLB',badge:'L1',posTag:'BUMPER',posLabel:'Left Bumper',def:'LB'},
+    {id:'btnRB',badge:'R1',posTag:'BUMPER',posLabel:'Right Bumper',def:'RB'},
+    {id:'btnLT',badge:'L2',posTag:'TRIGGER',posLabel:'Left Trigger',def:'LT'},
+    {id:'btnRT',badge:'R2',posTag:'TRIGGER',posLabel:'Right Trigger',def:'RT'}],
+   note:'A trigger left on its default stays analog. Rebind it and it stops reaching the game as a trigger and presses its new binding once pulled about a third of the way.'},
+  {label:'D-PAD', rows:[
+    {id:'btnUp',badge:'&#x2191;',posTag:'DPAD',posLabel:'Up',def:'Up'},
+    {id:'btnDown',badge:'&#x2193;',posTag:'DPAD',posLabel:'Down',def:'Down'},
+    {id:'btnLeft',badge:'&#x2190;',posTag:'DPAD',posLabel:'Left',def:'Left'},
+    {id:'btnRight',badge:'&#x2192;',posTag:'DPAD',posLabel:'Right',def:'Right'}]},
+  {label:'STICKS AND SYSTEM', rows:[
+    {id:'btnL3',badge:'L3',posTag:'STICK',posLabel:'Left Stick Click',def:'L3'},
+    {id:'btnR3',badge:'R3',posTag:'STICK',posLabel:'Right Stick Click',def:'R3'},
+    {id:'btnMenu',badge:'&#x2261;',posTag:'MENU',posLabel:'Menu (Options)',def:'menu'},
+    {id:'btnView',badge:'&#x29C9;',posTag:'VIEW',posLabel:'View (Share)',def:'view'},
+    {id:'btnSteam',badge:'S',posTag:'STEAM',posLabel:'Steam Button',def:'guide'}],
+   note:'Steam + Y still turns the controller off, whatever the two are bound to.'},
+];
+var MAIN_BUTTON_IDS=[];
+(function(){
+  var pane=document.getElementById('pane-buttons');
+  MAIN_BUTTON_GROUPS.forEach(function(g){
+    var group=document.createElement('div');
+    group.className='group';
+    var label=document.createElement('div');
+    label.className='group-label';
+    label.textContent=g.label;
+    group.appendChild(label);
+    g.rows.forEach(function(r){
+      ROWS.push({id:r.id,badge:r.badge,posTag:r.posTag,posLabel:r.posLabel});
+      DEFAULTS[r.id]=r.def;
+      MAIN_BUTTON_IDS.push(r.id);
+      var row=document.createElement('div');
+      row.id='row-'+r.id;
+      row.className='row';
+      group.appendChild(row);
+    });
+    if(g.note){
+      var note=document.createElement('div');
+      note.className='mod-note';
+      note.style.margin='6px 2px 0';
+      note.textContent=g.note;
+      group.appendChild(note);
+    }
+    if(pane) pane.appendChild(group);
+  });
+})();
+// How many of the controller's own buttons do something other than themselves.
+function mainButtonsRemapped(){
+  return MAIN_BUTTON_IDS.filter(function(id){
+    return bindings[id]&&bindings[id]!==DEFAULTS[id];
+  }).length;
+}
+
+// The Windows key on its own. Pressing it opens the Start menu before this page
+// hears about it, so it can only be picked; with modifiers it is the Win toggle.
+// Pause is offered here too because some keyboards only send it with Fn.
+INPUTS.splice(INPUTS.length-1,0,
+  {id:'key:91', glyph:'WIN', label:'Windows Key', bg:'#4a3524',fg:'#f2d5ab'},
+  {id:'key:19', glyph:'PSE', label:'Pause',       bg:'#4a3524',fg:'#f2d5ab'});
+byId['key:91']=INPUTS[INPUTS.length-3];
+byId['key:19']=INPUTS[INPUTS.length-2];
+PICKER_ROWS.push(['key:91','key:19']);
+)HTML"
 // Rumble (#136), in a literal of its own for the same reason as the triggers
 // above. The hooks that bring it into the profile cycle — rumbleReset,
 // rumbleToProfile, rumbleFromProfile and renderRumble — are called from the
@@ -2266,13 +2346,16 @@ var STICK_MODE_SHORT={'default':'Default',circle:'Circle',square:'Square'};
 function railSummaries(){
   var dual=TRIGGERS.filter(function(t){return tmodes[t]==='dual';});
   var bound=['L4','L5','R4','R5','QAM'].filter(function(id){return bindings[id]&&bindings[id]!=='none';}).length;
+  var remapped=mainButtonsRemapped();
   var ls=sticks.LS?sticks.LS.mode:'default', rs=sticks.RS?sticks.RS.mode:'default';
   return {
     general:(platform==='ps'?'PlayStation':'Xbox')+' \u00b7 Rumble '+rumbleLabel(rumble),
     lpad:PAD_MODE_SHORT[modes.LPAD]||'',
     rpad:PAD_MODE_SHORT[modes.RPAD]||'',
     triggers:dual.length===2?'Dual Stage on both':dual.length===1?'Dual Stage on '+(dual[0]==='LT'?'L2':'R2'):'Analog',
-    buttons:bound+' of 5 bound',
+    // Short enough for the rail: the grips bound, plus how many of the
+    // controller's own buttons were changed, when any were.
+    buttons:remapped?bound+' grips \u00b7 '+remapped+' remapped':bound+' of 5 bound',
     sticks:ls===rs?STICK_MODE_SHORT[ls]+' deadzones'
                    :'Left '+STICK_MODE_SHORT[ls].toLowerCase()+' \u00b7 right '+STICK_MODE_SHORT[rs].toLowerCase()
   };
@@ -2285,7 +2368,7 @@ function sectionOfKey(k){
   if(k.indexOf('LPAD')===0) return 'lpad';
   if(k.indexOf('RPAD')===0) return 'rpad';
   if(/^[LR]T/.test(k)) return 'triggers';
-  if(/^[LR][45]$/.test(k)||k==='QAM') return 'buttons';
+  if(/^[LR][45]$/.test(k)||k==='QAM'||k.indexOf('btn')===0) return 'buttons';
   if(/^[LR]S/.test(k)) return 'sticks';
   return '';
 }
@@ -3170,6 +3253,14 @@ void RemapWindow::OnWebMessage(const std::wstring& raw) {
         cfg.back.r4 = BackButtonBinding::FromId(JsonStr(msg, "R4"));
         cfg.back.r5 = BackButtonBinding::FromId(JsonStr(msg, "R5"));
         cfg.back.qam = BackButtonBinding::FromId(JsonStr(msg, "QAM"));
+        // The controller's own buttons. A page that predates them sends none
+        // of these keys; an empty value is not "off", so it keeps the button's
+        // default rather than silencing it.
+        for (size_t i = 0; i < kMainButtonCount; ++i) {
+            const auto mb = static_cast<MainButton>(i);
+            const std::string v = JsonStr(msg, MainButtonInfoOf(mb).wireId);
+            cfg.buttons[mb] = v.empty() ? DefaultMainBinding(mb) : BackButtonBinding::FromId(v);
+        }
         // The reader matches on "key":" including the colon, so the bare pad
         // id cannot be found inside a longer one — "LPAD" does not match
         // "LPADup", and "LPADdir" does not match "LPADdiag".
@@ -3359,6 +3450,16 @@ std::wstring RemapWindow::ProfileJson(const ControllerProfile& p) {
                L"\"" + k + L"inner\":\"" + std::to_wstring(s.inner) + L"\","
                L"\"" + k + L"outer\":\"" + std::to_wstring(s.outer) + L"\"";
     };
+    // The controller's own buttons, under the keys the page's rows use.
+    auto buttons = [&]() {
+        std::wstring out;
+        for (size_t i = 0; i < kMainButtonCount; ++i) {
+            const auto mb = static_cast<MainButton>(i);
+            if (i) out += L",";
+            out += L"\"" + narrow(MainButtonInfoOf(mb).wireId) + L"\":\"" + wid(p.buttons[mb]) + L"\"";
+        }
+        return out;
+    };
     return L"{\"useDefault\":\""
                + std::wstring(p.useDefaultMappings ? L"1" : L"0")
                + L"\","
@@ -3370,6 +3471,7 @@ std::wstring RemapWindow::ProfileJson(const ControllerProfile& p) {
                L"\"R4\":\"" + wid(p.back.r4) + L"\","
                L"\"R5\":\"" + wid(p.back.r5) + L"\","
                L"\"QAM\":\"" + wid(p.back.qam) + L"\","
+             + buttons() + L","
              + pad(L"LPAD", p.leftPad) + L","
              + pad(L"RPAD", p.rightPad) + L","
              + trigger(L"LT", p.leftTrigger) + L","
@@ -3409,6 +3511,8 @@ void RemapWindow::SendInitState() {
                 addLabel(*b);
         for (const auto* b : { &p.back.l4, &p.back.l5, &p.back.r4, &p.back.r5, &p.back.qam })
             addLabel(*b);
+        for (const auto& b : p.buttons.binding)
+            addLabel(b);
         // Stored under a trigger that is currently Standard still needs a name
         // ready for when it is switched to Dual Stage.
         addLabel(p.leftTrigger.full);

@@ -2039,6 +2039,9 @@ void TrayApp::LoadSettings() {
         // Default, the 8% circle.
         profile.leftStick  = ReadStickSettings(L"LeftStick",  readTriggerDw);
         profile.rightStick = ReadStickSettings(L"RightStick", readTriggerDw);
+        // The controller's own buttons. Absent on installs that predate them,
+        // which reads back as every button sending itself.
+        profile.buttons = ReadMainButtons(readTriggerDw);
     }
 
     m_defaultProfile = profile;
@@ -2130,6 +2133,7 @@ void TrayApp::SaveSettings() {
     writeDw(L"Rumble", profile.rumble);
     WriteStickSettings(L"LeftStick",  profile.leftStick,  writeDw);
     WriteStickSettings(L"RightStick", profile.rightStick, writeDw);
+    WriteMainButtons(profile.buttons, writeDw);
     // Written last and unconditionally: its presence is what tells the next
     // launch the per-pad values above are authoritative.
     writeDw(L"PadsMigrated", 1);
